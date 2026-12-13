@@ -11,6 +11,7 @@ from cleanvision.issue_managers.image_property import BrightnessProperty
 from cleanvision.issue_managers.image_property_issue_manager import (
     compute_scores_wrapper,
 )
+from cleanvision.utils import viz_manager
 
 
 @pytest.fixture(scope="module")
@@ -53,6 +54,28 @@ def test_imagelab_run(capsys, imagelab):
     assert "Issues found in images in order of severity in the dataset" in captured.out
     assert "Number of examples with this issue:" in captured.out
     assert "Examples representing most severe instances of this issue:" in captured.out
+
+
+def test_report_difference_maps_are_opt_in_for_near_duplicates(imagelab, monkeypatch):
+    imagelab.find_issues({"exact_duplicates": {}, "near_duplicates": {}}, n_jobs=1)
+    figures = []
+    monkeypatch.setattr(
+        viz_manager,
+        "plot_image_grid",
+        lambda images, titles, *_: figures.append((images, titles)),
+    )
+
+    imagelab.report()
+    assert len(figures) == 2
+
+    figures.clear()
+    imagelab.report(show_difference_maps=True)
+    assert len(figures) == 3
+    difference_maps = [
+        images for images, titles in figures if titles["name"] == ["Image 2 vs 1"]
+    ]
+    assert len(difference_maps) == 1
+    assert difference_maps[0][0].mode == "L"
 
 
 def test_get_stats(imagelab):
