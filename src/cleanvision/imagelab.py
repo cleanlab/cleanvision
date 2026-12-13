@@ -381,6 +381,7 @@ class Imagelab:
         verbosity: int = 1,
         print_summary: bool = True,
         show_id: bool = False,
+        show_difference_maps: bool = False,
     ) -> None:
         """Prints summary of the issues found in your dataset.
         By default, this method depicts the images representing top-most severe instances of each issue type.
@@ -407,6 +408,12 @@ class Imagelab:
 
         show_id: bool, default=False
             If True, prints the dataset ID of each image shown in the report.
+
+        show_difference_maps : bool, default=False
+            If True, show one absolute grayscale difference map for each image
+            after the first in a near-duplicate set, using that first image as
+            the reference. If sizes differ, the comparison image is resized to
+            the reference dimensions. This is a visual aid, not a similarity score.
 
         Examples
         --------
@@ -464,6 +471,7 @@ class Imagelab:
                     report_args["num_images"],
                     report_args["cell_size"],
                     show_id,
+                    show_difference_maps=show_difference_maps,
                 )
         else:
             print(
@@ -490,6 +498,7 @@ class Imagelab:
         num_images: int,
         cell_size: Tuple[int, int],
         show_id: bool,
+        show_difference_maps: bool = False,
     ) -> None:
         # todo: remove dependency on issue manager
         issue_manager = self._get_issue_manager(issue_type)
@@ -540,6 +549,10 @@ class Imagelab:
                     title_info_sets,
                     ncols=self._config["visualize_num_images_per_row"],
                     cell_size=cell_size,
+                    show_difference_maps=(
+                        show_difference_maps
+                        and issue_type == IssueType.NEAR_DUPLICATES.value
+                    ),
                 )
 
     # todo: compress this code

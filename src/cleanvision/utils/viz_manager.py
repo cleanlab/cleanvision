@@ -3,7 +3,7 @@ from typing import List, Tuple, Dict, Sequence
 import math
 import matplotlib.axes
 import matplotlib.pyplot as plt
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 class VizManager:
@@ -23,10 +23,31 @@ class VizManager:
         title_info_sets: List[Dict[str, List[str]]],
         ncols: int,
         cell_size: Tuple[int, int],
+        show_difference_maps: bool = False,
     ) -> None:
-        for i, s in enumerate(image_sets):
+        for i, images in enumerate(image_sets):
             print(f"Set: {i}")
-            plot_image_grid(s, title_info_sets[i], ncols, cell_size)
+            plot_image_grid(images, title_info_sets[i], ncols, cell_size)
+            if show_difference_maps and len(images) > 1:
+                print("Difference maps against the first image in this set:")
+                plot_image_grid(
+                    _difference_maps(images),
+                    {"name": [f"Image {j} vs 1" for j in range(2, len(images) + 1)]},
+                    ncols,
+                    cell_size,
+                )
+
+
+def _difference_maps(images: Sequence[Image.Image]) -> List[Image.Image]:
+    """Compare each later image against the first one in the displayed set."""
+    reference = images[0].convert("L")
+    result = []
+    for image in images[1:]:
+        compared = image.convert("L")
+        if compared.size != reference.size:
+            compared = compared.resize(reference.size, Image.Resampling.BILINEAR)
+        result.append(ImageChops.difference(reference, compared))
+    return result
 
 
 def set_image_on_axes(image: Image.Image, ax: matplotlib.axes.Axes, title: str) -> None:
