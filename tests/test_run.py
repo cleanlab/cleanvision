@@ -60,6 +60,37 @@ def test_get_stats(imagelab):
     assert stats == imagelab.info["statistics"]
 
 
+@pytest.mark.parametrize(
+    "searches",
+    [
+        (("exact_duplicates",),),
+        (("near_duplicates",),),
+        (("exact_duplicates", "near_duplicates"),),
+        (("exact_duplicates",), ("near_duplicates",)),
+        (("near_duplicates",), ("exact_duplicates",)),
+    ],
+)
+def test_duplicate_searches(searches):
+    lab = Imagelab(data_path=str(Path(__file__).parent / "data"))
+    expected = {
+        "exact_duplicates": {"image_142.png", "image_236.png"},
+        "near_duplicates": {"image_103.png", "image_408.png"},
+    }
+    requested = set()
+    for search in searches:
+        lab.find_issues(issue_types={name: {} for name in search}, n_jobs=1)
+        requested.update(search)
+
+        assert set(lab.issue_summary["issue_type"]) == requested
+        for name, filenames in expected.items():
+            flag = f"is_{name}_issue"
+            if name in requested:
+                matches = lab.issues.index[lab.issues[flag]]
+                assert {Path(path).name for path in matches} == filenames
+            else:
+                assert flag not in lab.issues
+
+
 def test_incremental_issue_finding(generate_local_dataset, len_dataset):
     imagelab = Imagelab(data_path=generate_local_dataset)
     issue_types = {"near_duplicates": {}}
