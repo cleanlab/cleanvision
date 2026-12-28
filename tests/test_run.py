@@ -321,3 +321,24 @@ def test_new_issue_registration(generate_local_dataset, len_dataset):
     assert len(imagelab.issues) == len_dataset
     assert set(["is_custom_issue", "custom_score"]) == set(imagelab.issues.columns)
     assert set(["statistics", "custom"]) == set(imagelab.info.keys())
+
+
+def test_odd_size_parameter_overrides(tmp_path):
+    for i, side in enumerate([256] * 10 + [304]):
+        Image.new("L", (side, side)).save(tmp_path / f"{i}.png")
+    imagelab = Imagelab(data_path=tmp_path)
+    imagelab.find_issues({"odd_size": {}}, n_jobs=1)
+    assert imagelab.issues["odd_size_score"].min() == 0.625
+    assert not imagelab.issues["is_odd_size_issue"].any()
+
+    # Reuse the cached sizes, but rescore them with the tighter fence.
+    imagelab.find_issues({"odd_size": {"iqr_factor": 1.5}}, n_jobs=1)
+    scores = imagelab.issues["odd_size_score"].copy()
+    assert scores.min() == pytest.approx(0.34375)
+    assert imagelab.issues["is_odd_size_issue"].sum() == 1
+    assert imagelab.issue_summary["num_images"].item() == 1
+
+    imagelab.find_issues({"odd_size": {"iqr_factor": 1.5, "threshold": 0.3}}, n_jobs=1)
+    assert imagelab.issues["odd_size_score"].equals(scores)
+    assert not imagelab.issues["is_odd_size_issue"].any()
+    assert imagelab.issue_summary["num_images"].item() == 0

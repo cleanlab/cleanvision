@@ -223,7 +223,8 @@ class ImagePropertyIssueManager(IssueManager):
         self, agg_computations: pd.DataFrame, info: Dict[str, Any]
     ) -> pd.DataFrame:
         for key in info.keys():
-            if key in IMAGE_PROPERTY_ISSUE_TYPES_LIST + ["statistics"]:
+            # Summary statistics share column names but are not indexed by image.
+            if key in IMAGE_PROPERTY_ISSUE_TYPES_LIST:
                 for col in info[key]:
                     if col not in agg_computations:
                         agg_computations = agg_computations.join(info[key][col])

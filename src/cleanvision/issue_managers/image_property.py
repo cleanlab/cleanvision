@@ -299,7 +299,8 @@ def calc_color_space(image: Image) -> str:
 
 def calc_image_area_sqrt(image: Image) -> float:
     w, h = image.size
-    return math.sqrt(w) * math.sqrt(h)
+    # Round only once so square images on a size fence stay on the fence.
+    return math.sqrt(w * h)
 
 
 class ColorSpaceProperty(ImageProperty):
@@ -350,7 +351,7 @@ class SizeProperty(ImageProperty):
 
     def __init__(self) -> None:
         self._score_columns = [self.name]
-        self.threshold = 0.5  # todo: this ensures that the scores are evenly distributed across the range
+        self.threshold = 0.5
 
     def calculate(self, image: Image) -> Dict[str, Union[float, str]]:
         return {self.name: calc_image_area_sqrt(image)}
@@ -362,47 +363,61 @@ class SizeProperty(ImageProperty):
         iqr_factor: float = 3.0,
         **kwargs: Any,
     ) -> pd.DataFrame:
+        """Score distances from the midhinge in units of the full fence width.
+
+        At the default factor of 3, the relative tolerance on each side is
+        half the central 90% span, bounded between 25% and 50% of the center.
+        Scale both widths together so the factor also applies to tied sizes.
+        """
         super().get_scores(raw_scores, issue_type, **kwargs)
         assert raw_scores is not None
+        if not np.isfinite(iqr_factor) or iqr_factor < 0:
+            raise ValueError("iqr_factor must be finite and non-negative.")
 
-        size = raw_scores[self.name]
-        q1, q3 = np.percentile(size, [25, 75])
-        size_iqr = q3 - q1
-        min_threshold, max_threshold = (
-            q1 - iqr_factor * size_iqr,
-            q3 + iqr_factor * size_iqr,
-        )
-        mid_threshold = (min_threshold + max_threshold) / 2
-        threshold_gap = max_threshold - min_threshold
-        distance = np.absolute(size - mid_threshold)
+        size_arr = raw_scores[self.name].to_numpy(dtype=np.float64, copy=False)
+        q1, q3 = np.percentile(size_arr, [25, 75])
+        center = 0.5 * (q1 + q3)
+        iqr_scale = 1.0 + 2.0 * iqr_factor
+        iqr_width = iqr_scale * (q3 - q1)
+        relative_scale = iqr_scale / 7.0
+        width = iqr_width
 
-        if threshold_gap > 0:
-            norm_value = threshold_gap
-            self.threshold = 0.5
-        elif threshold_gap == 0:
-            norm_value = mid_threshold
-            self.threshold = 1.0
+        # Skip the tail percentiles when even the widest fallback cannot win.
+        if center > 0 and iqr_width < relative_scale * center:
+            # The central span cannot exceed the full range. For identical
+            # or tightly clustered sizes it will always clip to the floor.
+            span = 0.5 * center
+            if size_arr.max() - size_arr.min() > span:
+                p05, p95 = np.percentile(size_arr, [5, 95])
+                span = np.clip(p95 - p05, span, center)
+            width = max(iqr_width, relative_scale * span)
+
+        if width == 0:
+            # Both quartiles are zero. Only zero sizes match the center.
+            score_values = (size_arr == 0).astype(float)
         else:
-            raise ValueError("threshold_gap should be non negative")
+            score_values = size_arr - center
+            np.abs(score_values, out=score_values)
+            score_values /= width
+            np.minimum(score_values, 1.0, out=score_values)
+            np.subtract(1.0, score_values, out=score_values)
 
-        norm_dist = distance / norm_value
-        score_values = 1 - np.clip(norm_dist, 0, 1)
-
-        scores = pd.DataFrame(index=raw_scores.index)
-        scores[get_score_colname(issue_type)] = score_values
-        return scores
+        return pd.DataFrame(
+            {get_score_colname(issue_type): score_values},
+            index=raw_scores.index,
+            copy=False,
+        )
 
     def mark_issue(
         self, scores: pd.DataFrame, issue_type: str, threshold: Optional[float] = None
     ) -> pd.DataFrame:
         threshold = self.threshold if threshold is None else threshold
-        is_issue_colname, score_colname = get_is_issue_colname(
-            issue_type
-        ), get_score_colname(issue_type)
-
-        is_issue = pd.DataFrame(index=scores.index)
-        is_issue[is_issue_colname] = scores[score_colname] < threshold
-        return is_issue
+        values = scores[get_score_colname(issue_type)].to_numpy(copy=False)
+        return pd.DataFrame(
+            {get_is_issue_colname(issue_type): values < threshold},
+            index=scores.index,
+            copy=False,
+        )
 
 
 def get_image_mode(image: Image) -> str:
