@@ -8,6 +8,7 @@ import cleanvision
 from cleanvision.issue_managers import IssueType
 from cleanvision.issue_managers.image_property import (
     BrightnessProperty,
+    SizeProperty,
     calc_aspect_ratio,
     calc_blurriness,
     calc_entropy,
@@ -139,3 +140,121 @@ class TestBrightnessHelper:
     def test_mark_issue(self, image_property, scores, threshold, expected_mark):
         mark = image_property.mark_issue(scores, "fake_issue", threshold)
         assert all(mark == expected_mark)
+
+
+class TestSizeProperty:
+    @pytest.mark.parametrize("counts", [(140, 30, 30), (100, 60, 40)])
+    def test_mixed_resolutions(self, counts):
+        prop = SizeProperty()
+        rows = []
+        for shape, count in zip([(384, 512), (512, 512), (512, 288)], counts):
+            rows.extend([prop.calculate(Image.new("RGB", shape))] * count)
+        scores = prop.get_scores(pd.DataFrame(rows), "odd_size")
+        assert prop.threshold == 0.5
+        assert scores["odd_size_score"].between(0.5, 1.0).all()
+        assert not prop.mark_issue(scores, "odd_size")["is_odd_size_issue"].any()
+
+    @pytest.mark.parametrize(
+        "sizes", [[256], [224, 256], [224, 256, 288], [256] * 100, [0] * 10]
+    )
+    def test_small_and_uniform_datasets(self, sizes):
+        prop = SizeProperty()
+        scores = prop.get_scores(pd.DataFrame({"size": sizes}), "odd_size")
+        assert scores["odd_size_score"].between(0.5, 1.0).all()
+        if len(set(sizes)) == 1:
+            assert (scores["odd_size_score"] == 1.0).all()
+        assert not prop.mark_issue(scores, "odd_size")["is_odd_size_issue"].any()
+
+    @pytest.mark.parametrize("outlier", [16, 2048])
+    def test_single_outlier(self, outlier):
+        prop = SizeProperty()
+        raw = pd.DataFrame({"size": [256] * 99 + [outlier]}, index=range(100, 200))
+        scores = prop.get_scores(raw, "odd_size")
+        assert scores.index.equals(raw.index)
+        np.testing.assert_array_equal(scores["odd_size_score"], [1.0] * 99 + [0.0])
+        issues = prop.mark_issue(scores, "odd_size")
+        assert issues["is_odd_size_issue"].tolist() == [False] * 99 + [True]
+
+    def test_zero_center(self):
+        prop = SizeProperty()
+        raw = pd.DataFrame({"size": [0] * 9 + [1]})
+        scores = prop.get_scores(raw, "odd_size")
+        assert scores["odd_size_score"].tolist() == [1.0] * 9 + [0.0]
+
+    @pytest.mark.parametrize("offset, expected", [(96, 0.5), (160, 0.375)])
+    def test_spread_beyond_tied_quartiles(self, offset, expected):
+        # Repeated variations can widen the tolerance, up to half the center.
+        sizes = [256 - offset] * 10 + [256] * 80 + [256 + offset] * 10
+        scores = SizeProperty().get_scores(pd.DataFrame({"size": sizes}), "odd_size")
+        assert scores["odd_size_score"].iloc[[0, -1]].tolist() == [expected, expected]
+
+    @pytest.mark.parametrize(
+        "iqr_factor, expected, count",
+        [
+            (0.0, [0, 0, 0, 0], 4),
+            (1.5, [0.125, 0.5625, 0.125, 0], 3),
+            (3.0, [0.5, 0.75, 0.5, 0.375], 1),
+            (6.5, [0.75, 0.875, 0.75, 0.6875], 0),
+        ],
+    )
+    def test_zero_iqr_threshold(self, iqr_factor, expected, count):
+        prop = SizeProperty()
+        # Exact fence values from real square images must not round outside.
+        rows = [prop.calculate(Image.new("L", (256, 256)))] * 96
+        rows.extend(
+            prop.calculate(Image.new("L", (n, n))) for n in [192, 224, 320, 336]
+        )
+        raw = pd.DataFrame(rows)
+        scores = prop.get_scores(raw, "odd_size", iqr_factor=iqr_factor)
+        assert prop.threshold == 0.5
+        np.testing.assert_allclose(scores["odd_size_score"].tail(4), expected)
+        flags = prop.mark_issue(scores, "odd_size")
+        assert flags["is_odd_size_issue"].sum() == count
+        assert not prop.mark_issue(scores, "odd_size", threshold=0.0).any().any()
+
+    @pytest.mark.parametrize(
+        "factor, width", [(1.0, 150 * 3 / 7), (3.0, 150), (6.5, 300)]
+    )
+    def test_small_positive_iqr(self, factor, width):
+        # Q1 = 290 and Q3 = 310. The relative width dominates at every factor.
+        raw = pd.DataFrame({"size": [267, 268, 290, 290, 300, 310, 310, 332, 333]})
+        scores = SizeProperty().get_scores(raw, "odd_size", iqr_factor=factor)
+        np.testing.assert_allclose(
+            scores["odd_size_score"], 1 - abs(raw["size"] - 300) / width
+        )
+
+    @pytest.mark.parametrize("modal_count", [74, 75, 76])
+    def test_one_sided_quartile_transition(self, modal_count):
+        # At 75% NumPy interpolates Q3. At 76% Q3 coincides with Q1.
+        prop = SizeProperty()
+        sizes = [256] * modal_count + [296] * (100 - modal_count)
+        scores = prop.get_scores(pd.DataFrame({"size": sizes}), "odd_size")
+        assert not prop.mark_issue(scores, "odd_size")["is_odd_size_issue"].any()
+
+    def test_nearly_tied_quartiles(self):
+        prop = SizeProperty()
+        for eps in [0.0, 1e-9, 1.0]:
+            sizes = [256 - eps] * 48 + [256 + eps] * 48 + [16, 224, 288, 2048]
+            scores = prop.get_scores(pd.DataFrame({"size": sizes}), "odd_size")
+            np.testing.assert_allclose(
+                scores["odd_size_score"].tail(4), [0, 0.75, 0.75, 0]
+            )
+
+    def test_nonzero_iqr_fences(self):
+        prop = SizeProperty()
+        raw = pd.DataFrame({"size": [99, 100, 200, 200, 250, 300, 300, 400, 401]})
+        scores = prop.get_scores(raw, "odd_size", iqr_factor=1.0)
+        # Q1 = 200 and Q3 = 300. Only values strictly outside [100, 400] are issues.
+        np.testing.assert_allclose(
+            scores["odd_size_score"], 1 - abs(raw["size"] - 250) / 300
+        )
+        issues = prop.mark_issue(scores, "odd_size")
+        assert issues["is_odd_size_issue"].tolist() == [True] + [False] * 7 + [True]
+
+    @pytest.mark.parametrize("sizes", [[256, 256], [100, 200]])
+    @pytest.mark.parametrize("factor", [-1.0, -0.1, np.nan, np.inf, -np.inf])
+    def test_invalid_iqr_width(self, sizes, factor):
+        with pytest.raises(ValueError, match="iqr_factor"):
+            SizeProperty().get_scores(
+                pd.DataFrame({"size": sizes}), "odd_size", iqr_factor=factor
+            )
