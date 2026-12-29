@@ -10,7 +10,6 @@ from cleanvision.issue_managers.duplicate_issue_manager import (
 )
 from cleanvision.utils.utils import get_is_issue_colname, get_score_colname
 
-
 EXACT = IssueType.EXACT_DUPLICATES.value
 NEAR = IssueType.NEAR_DUPLICATES.value
 
@@ -206,6 +205,29 @@ class TestDuplicateIssueManager:
         expected_duplicate_sets.sort()
         for s1, s2 in zip(duplicate_sets, expected_duplicate_sets):
             assert set(s1) == set(s2)
+
+    def test_duplicate_scores_follow_image_ids(self, issue_manager):
+        issue_manager.issues = pd.DataFrame(index=["d", "a", "unique", "b", "c", "e"])
+        issue_manager.issue_types = [EXACT, NEAR]
+        issue_manager.info = {
+            EXACT: {"sets": [["a", "b"], ["c", "d"]]},
+            NEAR: {"sets": [["c", "d", "e"], ["a", "b"]]},
+        }
+
+        issue_manager._remove_exact_duplicates_from_near()
+        issue_manager._update_issues()
+
+        assert issue_manager.info[NEAR]["sets"] == [["c", "d", "e"]]
+        expected = pd.DataFrame(
+            {
+                get_score_colname(EXACT): [0.5, 0.5, 1.0, 0.5, 0.5, 1.0],
+                get_is_issue_colname(EXACT): [True, True, False, True, True, False],
+                get_score_colname(NEAR): [1 / 3, 1.0, 1.0, 1.0, 1 / 3, 1 / 3],
+                get_is_issue_colname(NEAR): [True, False, False, False, True, True],
+            },
+            index=["d", "a", "unique", "b", "c", "e"],
+        )
+        pd.testing.assert_frame_equal(issue_manager.issues, expected)
 
     def test_update_issues(self, issue_manager, monkeypatch):
         info = {

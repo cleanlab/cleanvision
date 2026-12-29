@@ -195,26 +195,19 @@ class DuplicateIssueManager(IssueManager):
         self.summary = self.summary.astype({"issue_type": str})
 
     def _update_issues(self) -> None:
-        score_df = pd.DataFrame(index=self.issues.index)
-        score_df[get_score_colname(IssueType.EXACT_DUPLICATES.value)] = np.ones(
-            len(score_df)
-        )
-        score_df[get_score_colname(IssueType.NEAR_DUPLICATES.value)] = np.ones(
-            len(score_df)
-        )
-
         for issue_type in self.issue_types:
             score_col = get_score_colname(issue_type)
-            for s in self.info[issue_type][SETS]:
-                score = 1.0 / len(
-                    s
-                )  # will never be 0 because all images in this set are duplicated
-                score_df.loc[s, score_col] = score
-
-            self.issues = self.issues.join(score_df[[score_col]])
-            self.issues[get_is_issue_colname(issue_type)] = [
-                False if x == 1 else True for x in self.issues[score_col]
-            ]
+            # Align scores to the dataset index once instead of updating the
+            # DataFrame separately for every duplicate group.
+            scores = {}
+            for group in self.info[issue_type][SETS]:
+                scores.update(dict.fromkeys(group, 1.0 / len(group)))
+            self.issues[score_col] = pd.Series(
+                scores, index=self.issues.index, dtype=float
+            ).fillna(1.0)
+            self.issues[get_is_issue_colname(issue_type)] = (
+                self.issues[score_col] != 1.0
+            )
 
     def _update_info(
         self,
@@ -249,11 +242,11 @@ class DuplicateIssueManager(IssueManager):
             )
 
     def _remove_exact_duplicates_from_near(self) -> None:
-        updated_sets = []
-        for s in self.info[IssueType.NEAR_DUPLICATES.value][SETS]:
-            if s not in self.info[IssueType.EXACT_DUPLICATES.value][SETS]:
-                updated_sets.append(s)
-        self.info[IssueType.NEAR_DUPLICATES.value][SETS] = updated_sets
+        exact_groups = {
+            tuple(group) for group in self.info[IssueType.EXACT_DUPLICATES.value][SETS]
+        }
+        near = self.info[IssueType.NEAR_DUPLICATES.value]
+        near[SETS] = [group for group in near[SETS] if tuple(group) not in exact_groups]
 
     @staticmethod
     def _get_duplicate_sets(hash_image_mapping: Dict[str, str]) -> List[str]:
