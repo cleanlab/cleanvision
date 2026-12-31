@@ -137,6 +137,10 @@ class BrightnessProperty(ImageProperty):
         ]
 
     def calculate(self, image: Image) -> Dict[str, Union[float, str]]:
+        # Decode palette indices and color channels before both measurements.
+        # Ignore alpha as for RGB, without compositing against a background.
+        if image.mode in {"1", "P", "PA", "LA", "RGBA", "RGBX", "CMYK", "YCbCr", "HSV"}:
+            image = image.convert("RGB")
         percentiles = [1, 5, 10, 15, 90, 95, 99]
         perc_values = calc_percentile_brightness(image, percentiles=percentiles)
         raw_values = {
