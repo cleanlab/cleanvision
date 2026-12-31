@@ -82,6 +82,20 @@ class TestBrightnessHelper:
         assert isinstance(image_property, BrightnessProperty)
         assert hasattr(image_property, "issue_type")
 
+    @pytest.mark.parametrize(
+        "image",
+        [
+            Image.new("LA", (3, 2), (192, 255)),
+            Image.new("RGBA", (3, 2), (0, 255, 0, 255)),
+            Image.new("CMYK", (3, 2), (0, 0, 0, 0)),
+            Image.new("1", (3, 2), 1),
+            Image.new("RGB", (3, 2), (255, 255, 255)).quantize(),
+        ],
+    )
+    def test_brightness_uses_color_values(self, image_property, image):
+        expected = image_property.calculate(image.convert("RGB"))
+        assert image_property.calculate(image) == pytest.approx(expected)
+
     def test_calculate(self, image_property, monkeypatch):
         image = Image.new("RGB", (2, 3))
 
